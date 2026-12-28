@@ -1,0 +1,6 @@
+{
+  "name": "CORIAPAY",
+  "description": "CORIAPAY — L'argent de l'Afrique, pour l'Afrique. Plateforme fintech professionnelle de transfert d'argent entre pays africains.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

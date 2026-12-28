@@ -1,0 +1,429 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwnerUid(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'coriapayafrica@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isNonNegInt(val) {
+      return val is int && val >= 0 && val <= 500000000;
+    }
+
+    function isPosInt(val) {
+      return val is int && val > 0 && val <= 500000000;
+    }
+
+    // Validation Blueprints
+    function isValidUserProfile(d) {
+      return d.uid is string && isValidId(d.uid)
+        && isNonEmptyStr(d.email, 180)
+        && (d.role == 'USER' || d.role == 'ADMIN')
+        && (d.kycStatus in ['NON_VERIFIE', 'EN_ATTENTE', 'VERIFIE', 'REJETE'])
+        && isOptStr(d, 'firstName', 80)
+        && isOptStr(d, 'lastName', 80)
+        && isOptStr(d, 'phone', 32)
+        && isOptStr(d, 'countryCode', 4)
+        && isOptStr(d, 'city', 100)
+        && isOptStr(d, 'birthDate', 20)
+        && (!( 'language' in d ) || d.language in ['fr', 'en'])
+        && (!( 'theme' in d ) || d.theme in ['light', 'dark', 'system'])
+        && (!( 'emailVerified' in d ) || d.emailVerified is bool)
+        && (!( 'phoneVerified' in d ) || d.phoneVerified is bool)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(d) {
+      return isValidId(d.id)
+        && isNonEmptyStr(d.reference, 32)
+        && isValidId(d.userId)
+        && isNonEmptyStr(d.sourceCountry, 4)
+        && isNonEmptyStr(d.destCountry, 4)
+        && isNonEmptyStr(d.sourceOperatorId, 64)
+        && isNonEmptyStr(d.destOperatorId, 64)
+        && isPosInt(d.amount)
+        && isNonNegInt(d.fee)
+        && isPosInt(d.totalToPay)
+        && (d.status in ['EN_ATTENTE', 'EN_VERIFICATION', 'EN_TRAITEMENT', 'TERMINEE', 'REJETEE'])
+        && (d.paymentStatus in ['EN_ATTENTE', 'DECLARE', 'CONFIRME', 'REJETE'])
+        && isOptStr(d, 'idempotencyKey', 128)
+        && isOptStr(d, 'userEmail', 180)
+        && isOptStr(d, 'sourceOperatorName', 80)
+        && isOptStr(d, 'destOperatorName', 80)
+        && isOptStr(d, 'senderName', 120)
+        && isOptStr(d, 'senderPhone', 32)
+        && isOptStr(d, 'recipientName', 120)
+        && isOptStr(d, 'recipientPhone', 32)
+        && isOptStr(d, 'pricingRuleId', 128)
+        && isOptStr(d, 'quoteSignature', 128)
+        && isOptStr(d, 'attachmentName', 180)
+        && isOptStr(d, 'notes', 500)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidPayment(d) {
+      return isValidId(d.id)
+        && isValidId(d.transactionId)
+        && isNonEmptyStr(d.transactionRef, 32)
+        && isValidId(d.userId)
+        && isNonEmptyStr(d.paymentReference, 80)
+        && isPosInt(d.amount)
+        && (d.status in ['EN_ATTENTE', 'CONFIRME', 'REJETE'])
+        && isOptStr(d, 'operatorId', 64)
+        && isOptStr(d, 'operatorName', 80)
+        && isOptStr(d, 'payerPhone', 32)
+        && isOptStr(d, 'payerName', 120)
+        && isOptStr(d, 'paidAt', 40)
+        && isOptStr(d, 'proofName', 180)
+        && isOptStr(d, 'reviewedBy', 128)
+        && isOptStr(d, 'reviewComment', 400)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidKyc(d) {
+      return isValidId(d.id)
+        && isValidId(d.userId)
+        && isNonEmptyStr(d.fullName, 140)
+        && (d.idType in ['CNI', 'PASSEPORT', 'PERMIS', 'CARTE_CONSULAIRE'])
+        && isNonEmptyStr(d.idNumber, 60)
+        && (d.status in ['EN_ATTENTE', 'VERIFIE', 'REJETE'])
+        && isOptStr(d, 'birthDate', 20)
+        && isOptStr(d, 'phone', 32)
+        && isOptStr(d, 'documentName', 180)
+        && isOptStr(d, 'reviewComment', 400)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidSupportTicket(d) {
+      return isValidId(d.id)
+        && isNonEmptyStr(d.reference, 32)
+        && isValidId(d.userId)
+        && (d.category in ['TRANSFERT', 'PAIEMENT', 'GENERAL', 'RECLAMATION'])
+        && isNonEmptyStr(d.subject, 160)
+        && isNonEmptyStr(d.description, 2000)
+        && (d.status in ['OUVERT', 'EN_COURS', 'RESOLU', 'CLOTURE'])
+        && isOptStr(d, 'userEmail', 180)
+        && isOptStr(d, 'transactionRef', 32)
+        && isOptStr(d, 'assignedTo', 128)
+        && isOptStr(d, 'lastReply', 1000)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidNotification(d) {
+      return isValidId(d.id)
+        && isValidId(d.userId)
+        && (d.type in ['TRANSFERT', 'PAIEMENT', 'SECURITE', 'ASSISTANCE', 'REMBOURSEMENT', 'KYC', 'COMPTE'])
+        && isNonEmptyStr(d.title, 160)
+        && isNonEmptyStr(d.message, 600)
+        && d.read is bool
+        && isOptStr(d, 'transactionRef', 32)
+        && d.createdAt is timestamp;
+    }
+
+    // Health check document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Admin registry
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwnerUid(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    // User profiles (PII isolated)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwnerUid(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwnerUid(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && incoming().keys().hasAll(['uid', 'email', 'role', 'kycStatus', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'firstName', 'lastName', 'email', 'phone', 'countryCode', 'city', 'birthDate', 'role', 'kycStatus', 'emailVerified', 'phoneVerified', 'language', 'theme', 'createdAt', 'updatedAt'])
+        && (incoming().role == 'USER' || isBootstrapAdmin())
+        && incoming().kycStatus == 'NON_VERIFIE'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwnerUid(userId)
+            && incoming().role == existing().role
+            && (incoming().kycStatus == existing().kycStatus || (existing().kycStatus == 'NON_VERIFIE' && incoming().kycStatus == 'EN_ATTENTE') || (existing().kycStatus == 'REJETE' && incoming().kycStatus == 'EN_ATTENTE'))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'phone', 'countryCode', 'city', 'birthDate', 'language', 'theme', 'kycStatus', 'emailVerified', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Dynamic catalog: Countries (public read, admin write)
+    match /countries/{countryId} {
+      allow get: if isValidId(countryId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(countryId) && isAdmin();
+    }
+
+    // Dynamic catalog: Operators (public read, admin write)
+    match /operators/{operatorId} {
+      allow get: if isValidId(operatorId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(operatorId) && isAdmin();
+    }
+
+    // Pricing rules (public read for authorized corridor preview, admin write)
+    match /pricingRules/{ruleId} {
+      allow get: if isValidId(ruleId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(ruleId) && isAdmin();
+    }
+
+    // Verified merchant accounts (signed-in read only, admin write)
+    match /merchantAccounts/{accountId} {
+      allow get: if isValidId(accountId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update, delete: if isValidId(accountId) && isAdmin();
+    }
+
+    // App settings (public read for platform config, admin write)
+    match /appSettings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(settingId) && isAdmin();
+    }
+
+    // Transactions
+    match /transactions/{txId} {
+      allow get: if isValidId(txId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(txId)
+        && isSignedIn()
+        && isValidTransaction(incoming())
+        && incoming().id == txId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'EN_ATTENTE'
+        && incoming().paymentStatus == 'EN_ATTENTE'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().totalToPay == incoming().amount + incoming().fee;
+      allow update: if isValidId(txId)
+        && isValidTransaction(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().reference == existing().reference
+        && incoming().amount == existing().amount
+        && incoming().fee == existing().fee
+        && incoming().totalToPay == existing().totalToPay
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwnerUid(existing().userId)
+            && existing().status == 'EN_ATTENTE'
+            && incoming().status == 'EN_VERIFICATION'
+            && incoming().paymentStatus == 'DECLARE'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+
+      // Immutable status history subcollection
+      match /history/{eventId} {
+        allow get: if isValidId(txId) && isValidId(eventId) && (
+          isAdmin() || (isSignedIn() && get(/databases/$(database)/documents/transactions/$(txId)).data.userId == request.auth.uid)
+        );
+        allow list: if isAdmin() || (isSignedIn() && get(/databases/$(database)/documents/transactions/$(txId)).data.userId == request.auth.uid);
+        allow create: if isValidId(txId) && isValidId(eventId) && isSignedIn()
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (isAdmin() || get(/databases/$(database)/documents/transactions/$(txId)).data.userId == request.auth.uid);
+        allow update, delete: if false;
+      }
+    }
+
+    // Payment declarations
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(paymentId)
+        && isSignedIn()
+        && isValidPayment(incoming())
+        && incoming().id == paymentId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'EN_ATTENTE'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/transactions/$(incoming().transactionId))
+        && get(/databases/$(database)/documents/transactions/$(incoming().transactionId)).data.userId == request.auth.uid;
+      allow update: if isValidId(paymentId)
+        && isAdmin()
+        && isValidPayment(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Commissions (Admin only)
+    match /commissions/{commissionId} {
+      allow get: if isValidId(commissionId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(commissionId) && isAdmin();
+      allow update, delete: if false;
+    }
+
+    // Treasury accounts (Admin only)
+    match /treasuryAccounts/{accountId} {
+      allow get: if isValidId(accountId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(accountId) && isAdmin();
+      allow delete: if false;
+    }
+
+    // Treasury double-entry ledger (Admin only, immutable)
+    match /treasuryEntries/{entryId} {
+      allow get: if isValidId(entryId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(entryId) && isAdmin() && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // KYC submissions
+    match /kycSubmissions/{submissionId} {
+      allow get: if isValidId(submissionId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(submissionId)
+        && isSignedIn()
+        && isValidKyc(incoming())
+        && incoming().id == submissionId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'EN_ATTENTE'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(submissionId)
+        && isAdmin()
+        && isValidKyc(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Support tickets & complaints
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(ticketId)
+        && isSignedIn()
+        && isValidSupportTicket(incoming())
+        && incoming().id == ticketId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'OUVERT'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(ticketId)
+        && isValidSupportTicket(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwnerUid(existing().userId)
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['description', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Refunds (Owner read, Admin manage)
+    match /refunds/{refundId} {
+      allow get: if isValidId(refundId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create, update: if isValidId(refundId) && isAdmin() && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Notifications (Owner reads/marks read; Owner or Admin creates real-event notification)
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(notifId)
+        && isSignedIn()
+        && isValidNotification(incoming())
+        && incoming().id == notifId
+        && incoming().createdAt == request.time
+        && (isAdmin() || incoming().userId == request.auth.uid);
+      allow update: if isValidId(notifId)
+        && isValidNotification(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && (
+          isAdmin()
+          || (
+            isOwnerUid(existing().userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+          )
+        );
+      allow delete: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+    }
+
+    // Audit logs (Admin read/create only, immutable)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

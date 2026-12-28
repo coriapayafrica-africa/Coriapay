@@ -1,0 +1,364 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil utilisateur CORIAPAY avec préférences et statut KYC",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "firstName": { "type": "string", "maxLength": 80 },
+        "lastName": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "countryCode": { "type": "string", "maxLength": 4 },
+        "city": { "type": "string", "maxLength": 100 },
+        "birthDate": { "type": "string", "maxLength": 20 },
+        "role": { "type": "string", "enum": ["USER", "ADMIN"] },
+        "kycStatus": { "type": "string", "enum": ["NON_VERIFIE", "EN_ATTENTE", "VERIFIE", "REJETE"] },
+        "emailVerified": { "type": "boolean" },
+        "phoneVerified": { "type": "boolean" },
+        "language": { "type": "string", "enum": ["fr", "en"] },
+        "theme": { "type": "string", "enum": ["light", "dark", "system"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "kycStatus", "createdAt", "updatedAt"]
+    },
+    "Country": {
+      "title": "Country",
+      "description": "Pays supporté ou prévu pour l'expansion CORIAPAY",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 4 },
+        "name": { "type": "string", "maxLength": 80 },
+        "dialCode": { "type": "string", "maxLength": 8 },
+        "currency": { "type": "string", "maxLength": 10 },
+        "flag": { "type": "string", "maxLength": 16 },
+        "active": { "type": "boolean" },
+        "isLaunchCountry": { "type": "boolean" },
+        "phoneLength": { "type": "integer" },
+        "minAmount": { "type": "integer" },
+        "maxAmount": { "type": "integer" }
+      },
+      "required": ["id", "code", "name", "dialCode", "currency", "active"]
+    },
+    "Operator": {
+      "title": "Operator",
+      "description": "Opérateur de monnaie électronique rattaché à un pays",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "countryCode": { "type": "string", "maxLength": 4 },
+        "name": { "type": "string", "maxLength": 80 },
+        "shortCode": { "type": "string", "maxLength": 24 },
+        "color": { "type": "string", "maxLength": 16 },
+        "accentColor": { "type": "string", "maxLength": 16 },
+        "description": { "type": "string", "maxLength": 300 },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "apiConnected": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "canSend": { "type": "boolean" },
+        "canReceive": { "type": "boolean" }
+      },
+      "required": ["id", "countryCode", "name", "active"]
+    },
+    "PricingRule": {
+      "title": "PricingRule",
+      "description": "Grille tarifaire configurable par corridor et tranche de montant (FCFA entiers)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceCountry": { "type": "string", "maxLength": 4 },
+        "destCountry": { "type": "string", "maxLength": 4 },
+        "sourceOperatorId": { "type": "string", "maxLength": 64 },
+        "destOperatorId": { "type": "string", "maxLength": 64 },
+        "minAmount": { "type": "integer" },
+        "maxAmount": { "type": "integer" },
+        "fixedFee": { "type": "integer" },
+        "percentFeeBps": { "type": "integer" },
+        "minFee": { "type": "integer" },
+        "maxFee": { "type": "integer" },
+        "partnerCostBps": { "type": "integer" },
+        "partnerFixedCost": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "label": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["id", "sourceCountry", "destCountry", "minAmount", "maxAmount", "fixedFee", "percentFeeBps", "active"]
+    },
+    "MerchantAccount": {
+      "title": "MerchantAccount",
+      "description": "Coordonnées marchandes vérifiées pour le paiement client",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "countryCode": { "type": "string", "maxLength": 4 },
+        "operatorId": { "type": "string", "maxLength": 64 },
+        "accountName": { "type": "string", "maxLength": 120 },
+        "accountNumber": { "type": "string", "maxLength": 40 },
+        "instructions": { "type": "string", "maxLength": 600 },
+        "verified": { "type": "boolean" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["id", "countryCode", "operatorId", "accountName", "accountNumber", "verified", "active"]
+    },
+    "TransferTransaction": {
+      "title": "TransferTransaction",
+      "description": "Demande de transfert traçable avec instantané tarifaire immuable",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reference": { "type": "string", "maxLength": 32 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 180 },
+        "sourceCountry": { "type": "string", "maxLength": 4 },
+        "destCountry": { "type": "string", "maxLength": 4 },
+        "sourceOperatorId": { "type": "string", "maxLength": 64 },
+        "sourceOperatorName": { "type": "string", "maxLength": 80 },
+        "destOperatorId": { "type": "string", "maxLength": 64 },
+        "destOperatorName": { "type": "string", "maxLength": 80 },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "senderPhone": { "type": "string", "maxLength": 32 },
+        "recipientName": { "type": "string", "maxLength": 120 },
+        "recipientPhone": { "type": "string", "maxLength": 32 },
+        "amount": { "type": "integer" },
+        "fee": { "type": "integer" },
+        "totalToPay": { "type": "integer" },
+        "estimatedReceived": { "type": "integer" },
+        "partnerCost": { "type": "integer" },
+        "netRevenue": { "type": "integer" },
+        "pricingRuleId": { "type": "string", "maxLength": 128 },
+        "quoteSignature": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["EN_ATTENTE", "EN_VERIFICATION", "EN_TRAITEMENT", "TERMINEE", "REJETEE"] },
+        "paymentStatus": { "type": "string", "enum": ["EN_ATTENTE", "DECLARE", "CONFIRME", "REJETE"] },
+        "attachmentName": { "type": "string", "maxLength": 180 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reference", "userId", "sourceCountry", "destCountry", "amount", "fee", "totalToPay", "status", "paymentStatus", "createdAt", "updatedAt"]
+    },
+    "TransactionHistoryEvent": {
+      "title": "TransactionHistoryEvent",
+      "description": "Entrée immuable d'historique de statut de transaction",
+      "type": "object",
+      "properties": {
+        "oldStatus": { "type": "string", "maxLength": 40 },
+        "newStatus": { "type": "string", "maxLength": 40 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorRole": { "type": "string", "maxLength": 20 },
+        "origin": { "type": "string", "maxLength": 40 },
+        "comment": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["newStatus", "actorUid", "origin", "createdAt"]
+    },
+    "PaymentDeclaration": {
+      "title": "PaymentDeclaration",
+      "description": "Déclaration de paiement soumise par le client pour vérification manuelle",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "transactionId": { "type": "string", "maxLength": 128 },
+        "transactionRef": { "type": "string", "maxLength": 32 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "operatorId": { "type": "string", "maxLength": 64 },
+        "operatorName": { "type": "string", "maxLength": 80 },
+        "payerPhone": { "type": "string", "maxLength": 32 },
+        "payerName": { "type": "string", "maxLength": 120 },
+        "paymentReference": { "type": "string", "maxLength": 80 },
+        "amount": { "type": "integer" },
+        "paidAt": { "type": "string", "maxLength": 40 },
+        "proofName": { "type": "string", "maxLength": 180 },
+        "status": { "type": "string", "enum": ["EN_ATTENTE", "CONFIRME", "REJETE"] },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewComment": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "transactionId", "transactionRef", "userId", "paymentReference", "amount", "status", "createdAt", "updatedAt"]
+    },
+    "CommissionRecord": {
+      "title": "CommissionRecord",
+      "description": "Ventilation financière des frais, coûts partenaires et revenu net CORIAPAY",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "transactionId": { "type": "string", "maxLength": 128 },
+        "transactionRef": { "type": "string", "maxLength": 32 },
+        "sourceCountry": { "type": "string", "maxLength": 4 },
+        "destCountry": { "type": "string", "maxLength": 4 },
+        "operatorId": { "type": "string", "maxLength": 64 },
+        "grossFee": { "type": "integer" },
+        "partnerCost": { "type": "integer" },
+        "netRevenue": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "transactionId", "grossFee", "partnerCost", "netRevenue", "createdAt"]
+    },
+    "TreasuryAccount": {
+      "title": "TreasuryAccount",
+      "description": "Compte de trésorerie par pays (séparation disponible / bloqué / en attente)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "countryCode": { "type": "string", "maxLength": 4 },
+        "currency": { "type": "string", "maxLength": 10 },
+        "receivedTotal": { "type": "integer" },
+        "sentTotal": { "type": "integer" },
+        "availableBalance": { "type": "integer" },
+        "pendingAmount": { "type": "integer" },
+        "refundedTotal": { "type": "integer" },
+        "reconciliationGap": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "countryCode", "currency", "availableBalance"]
+    },
+    "TreasuryEntry": {
+      "title": "TreasuryEntry",
+      "description": "Écriture comptable à double entrée immuable",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "countryCode": { "type": "string", "maxLength": 4 },
+        "entryType": { "type": "string", "enum": ["CREDIT_RECU", "DEBIT_ENVOI", "FRAIS_COMMISSION", "REMBOURSEMENT", "AJUSTEMENT"] },
+        "debitAccount": { "type": "string", "maxLength": 64 },
+        "creditAccount": { "type": "string", "maxLength": 64 },
+        "amount": { "type": "integer" },
+        "transactionRef": { "type": "string", "maxLength": 32 },
+        "description": { "type": "string", "maxLength": 300 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "countryCode", "entryType", "debitAccount", "creditAccount", "amount", "actorUid", "createdAt"]
+    },
+    "KycSubmission": {
+      "title": "KycSubmission",
+      "description": "Demande de vérification d'identité soumise par un utilisateur",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 140 },
+        "birthDate": { "type": "string", "maxLength": 20 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "idType": { "type": "string", "enum": ["CNI", "PASSEPORT", "PERMIS", "CARTE_CONSULAIRE"] },
+        "idNumber": { "type": "string", "maxLength": 60 },
+        "documentName": { "type": "string", "maxLength": 180 },
+        "status": { "type": "string", "enum": ["EN_ATTENTE", "VERIFIE", "REJETE"] },
+        "reviewComment": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "fullName", "idType", "idNumber", "status", "createdAt", "updatedAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Demande d'assistance ou réclamation client",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "reference": { "type": "string", "maxLength": 32 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 180 },
+        "category": { "type": "string", "enum": ["TRANSFERT", "PAIEMENT", "GENERAL", "RECLAMATION"] },
+        "subject": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "transactionRef": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["OUVERT", "EN_COURS", "RESOLU", "CLOTURE"] },
+        "assignedTo": { "type": "string", "maxLength": 128 },
+        "lastReply": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reference", "userId", "category", "subject", "description", "status", "createdAt", "updatedAt"]
+    },
+    "RefundRecord": {
+      "title": "RefundRecord",
+      "description": "Remboursement autorisé et traçable",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "reference": { "type": "string", "maxLength": 32 },
+        "transactionId": { "type": "string", "maxLength": 128 },
+        "transactionRef": { "type": "string", "maxLength": 32 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "integer" },
+        "reason": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["EN_ATTENTE", "APPROUVE", "EFFECTUE", "REJETE"] },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reference", "transactionId", "userId", "amount", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "Notification utilisateur liée à un événement réel",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["TRANSFERT", "PAIEMENT", "SECURITE", "ASSISTANCE", "REMBOURSEMENT", "KYC", "COMPTE"] },
+        "title": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 600 },
+        "transactionRef": { "type": "string", "maxLength": 32 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "type", "title", "message", "read", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Journal immuable des actions critiques et administratives",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 180 },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetType": { "type": "string", "maxLength": 64 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "AppSetting": {
+      "title": "AppSetting",
+      "description": "Paramètres globaux de la plateforme CORIAPAY",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "requireTransferScreenshot": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "supportEmail": { "type": "string", "maxLength": 180 },
+        "supportHours": { "type": "string", "maxLength": 120 },
+        "defaultLanguage": { "type": "string", "enum": ["fr", "en"] },
+        "environmentLabel": { "type": "string", "enum": ["DEVELOPPEMENT", "TEST", "PRODUCTION"] }
+      },
+      "required": ["id", "requireTransferScreenshot", "supportEmail"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": { "schema": "UserProfile", "description": "Registre des administrateurs autorisés" },
+    "/users/{userId}": { "schema": "UserProfile", "description": "Profils utilisateurs isolés (PII)" },
+    "/countries/{countryId}": { "schema": "Country", "description": "Référentiel dynamique des pays" },
+    "/operators/{operatorId}": { "schema": "Operator", "description": "Référentiel dynamique des opérateurs Mobile Money" },
+    "/pricingRules/{ruleId}": { "schema": "PricingRule", "description": "Grilles tarifaires par corridor et tranche" },
+    "/merchantAccounts/{accountId}": { "schema": "MerchantAccount", "description": "Comptes marchands vérifiés" },
+    "/transactions/{txId}": { "schema": "TransferTransaction", "description": "Demandes de transfert et suivi" },
+    "/transactions/{txId}/history/{eventId}": { "schema": "TransactionHistoryEvent", "description": "Historique immuable de statut" },
+    "/payments/{paymentId}": { "schema": "PaymentDeclaration", "description": "Déclarations de paiement client" },
+    "/commissions/{commissionId}": { "schema": "CommissionRecord", "description": "Commissions et coûts partenaires" },
+    "/treasuryAccounts/{accountId}": { "schema": "TreasuryAccount", "description": "Soldes de trésorerie par pays" },
+    "/treasuryEntries/{entryId}": { "schema": "TreasuryEntry", "description": "Écritures comptables en partie double" },
+    "/kycSubmissions/{submissionId}": { "schema": "KycSubmission", "description": "Dossiers de vérification d'identité" },
+    "/supportTickets/{ticketId}": { "schema": "SupportTicket", "description": "Tickets d'assistance et réclamations" },
+    "/refunds/{refundId}": { "schema": "RefundRecord", "description": "Remboursements autorisés" },
+    "/notifications/{notifId}": { "schema": "NotificationItem", "description": "Notifications in-app utilisateur" },
+    "/auditLogs/{logId}": { "schema": "AuditLog", "description": "Journal d'audit immuable" },
+    "/appSettings/{settingId}": { "schema": "AppSetting", "description": "Configuration globale CORIAPAY" }
+  }
+}
