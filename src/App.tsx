@@ -17,6 +17,8 @@ import { SupportPage } from './pages/SupportPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AdminPage } from './pages/AdminPage';
 import { OwnerAuthPage } from './pages/OwnerAuthPage';
+import { EmailVerificationPage } from './pages/EmailVerificationPage';
+import { CoriaClientWidget } from './components/coria/CoriaClientWidget';
 
 function AppRouter() {
   const { route, authReady, ownerGateOpen, ownerSessionToken } = useCoriapay();
@@ -44,40 +46,51 @@ function AppRouter() {
     return ownerSessionToken ? <AdminPage /> : <OwnerAuthPage />;
   }
 
-  switch (route) {
-    case 'home':
-      return <HomePage />;
-    case 'login':
-      return <LoginPage />;
-    case 'register':
-      return <RegisterPage />;
-    case 'forgot-password':
-      return <ForgotPasswordPage />;
-    case 'dashboard':
-      return <DashboardPage />;
-    case 'new-transfer':
-      return <NewTransferPage />;
-    case 'confirm-transfer':
-      return <ConfirmTransferPage />;
-    case 'payment':
-      return <PaymentPage />;
-    case 'transactions':
-      return <TransactionsPage mode="all" />;
-    case 'history':
-      return <TransactionsPage mode="history" />;
-    case 'notifications':
-      return <NotificationsPage />;
-    case 'profile':
-      return <ProfilePage initialTab="info" />;
-    case 'kyc':
-      return <ProfilePage initialTab="kyc" />;
-    case 'support':
-      return <SupportPage />;
-    case 'settings':
-      return <SettingsPage />;
-    default:
-      return <HomePage />;
-  }
+  const renderPage = () => {
+    switch (route) {
+      case 'home':
+        return <HomePage />;
+      case 'login':
+        return <LoginPage />;
+      case 'register':
+        return <RegisterPage />;
+      case 'forgot-password':
+        return <ForgotPasswordPage />;
+      case 'verify-email':
+        return <EmailVerificationPage />;
+      case 'dashboard':
+        return <DashboardPage />;
+      case 'new-transfer':
+        return <NewTransferPage />;
+      case 'confirm-transfer':
+        return <ConfirmTransferPage />;
+      case 'payment':
+        return <PaymentPage />;
+      case 'transactions':
+        return <TransactionsPage mode="all" />;
+      case 'history':
+        return <TransactionsPage mode="history" />;
+      case 'notifications':
+        return <NotificationsPage />;
+      case 'profile':
+        return <ProfilePage initialTab="info" />;
+      case 'kyc':
+        return <ProfilePage initialTab="kyc" />;
+      case 'support':
+        return <SupportPage />;
+      case 'settings':
+        return <SettingsPage />;
+      default:
+        return <HomePage />;
+    }
+  };
+
+  return (
+    <>
+      {renderPage()}
+      <CoriaClientWidget />
+    </>
+  );
 }
 
 export default function App() {

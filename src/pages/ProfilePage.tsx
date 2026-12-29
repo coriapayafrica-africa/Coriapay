@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { sendEmailVerification } from 'firebase/auth';
 import {
   ArrowRight,
   Bell,
@@ -32,6 +31,7 @@ export function ProfilePage({ initialTab = 'info' }: { initialTab?: ProfileTab }
     countries,
     updateUserProfile,
     refreshProfile,
+    resendVerificationEmail,
     requestPasswordReset,
     pushToast,
   } = useCoriapay();
@@ -106,8 +106,7 @@ export function ProfilePage({ initialTab = 'info' }: { initialTab?: ProfileTab }
   const handleVerifyEmail = async () => {
     if (!firebaseUser) return;
     try {
-      await sendEmailVerification(firebaseUser);
-      pushToast('success', 'E-mail de vérification envoyé à votre boîte de réception.');
+      await resendVerificationEmail();
     } catch (err) {
       pushToast(
         'error',
@@ -155,7 +154,7 @@ export function ProfilePage({ initialTab = 'info' }: { initialTab?: ProfileTab }
     { id: 'account', label: 'Gestion du compte', icon: <Settings className="w-4 h-4" /> },
   ];
 
-  const isEmailVerified = Boolean(firebaseUser?.emailVerified);
+  const isEmailVerified = Boolean(firebaseUser?.emailVerified || profile?.emailVerified);
 
   return (
     <AppShell

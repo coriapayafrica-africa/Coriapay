@@ -290,6 +290,7 @@ export type AppRoute =
   | 'login'
   | 'register'
   | 'forgot-password'
+  | 'verify-email'
   | 'dashboard'
   | 'new-transfer'
   | 'confirm-transfer'
@@ -303,6 +304,7 @@ export type AppRoute =
   | 'settings';
 
 export type AdminTab =
+  | 'coria'
   | 'overview'
   | 'transactions'
   | 'requests'

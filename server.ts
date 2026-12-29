@@ -6,6 +6,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import { z } from 'zod';
 import { registerOwnerAuthRoutes } from './server/ownerAuth.ts';
+import { registerCoriaRoutes } from './server/coriaAgent.ts';
 
 dotenv.config();
 
@@ -18,6 +19,8 @@ const QUOTE_SECRET =
 
 const app = express();
 app.disable('x-powered-by');
+// Allow larger payloads strictly on CORIA proof-analysis endpoint
+app.use('/api/coria', express.json({ limit: '12mb' }));
 app.use(express.json({ limit: '512kb' }));
 
 // Schemas
@@ -255,6 +258,9 @@ app.post('/api/refunds/reference', (_req, res) => {
 
 // Register private server-side owner authentication & real SMTP OTP routes
 registerOwnerAuthRoutes(app, QUOTE_SECRET);
+
+// Register CORIA intelligent assistant routes (client + Bearer-protected owner copilot + proof analyzer)
+registerCoriaRoutes(app);
 
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';

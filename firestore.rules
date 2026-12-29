@@ -166,6 +166,43 @@ service cloud.firestore {
         && d.createdAt is timestamp;
     }
 
+    function isValidCoriaConversation(d) {
+      return isValidId(d.id)
+        && isValidId(d.userId)
+        && (d.mode in ['CLIENT', 'OWNER'])
+        && (d.language in ['fr', 'en', 'ha'])
+        && isNonEmptyStr(d.title, 160)
+        && d.messages is list
+        && d.messages.size() <= 120
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidCoriaProposal(d) {
+      return isValidId(d.id)
+        && (d.actionType in [
+          'VALIDATE_PAYMENT',
+          'REJECT_PAYMENT',
+          'CREATE_REFUND',
+          'REJECT_TRANSACTION',
+          'TRANSITION_TRANSACTION',
+          'REPLY_TICKET',
+          'TOGGLE_OPERATOR',
+          'SUSPEND_USER_REVIEW',
+          'DELETE_USER_REQUEST'
+        ])
+        && (d.autonomyLevel == 2 || d.autonomyLevel == 3)
+        && isNonEmptyStr(d.title, 160)
+        && (d.targetType in ['PAYMENT', 'TRANSACTION', 'REFUND', 'TICKET', 'OPERATOR', 'USER'])
+        && isNonEmptyStr(d.targetId, 128)
+        && isNonEmptyStr(d.targetRef, 128)
+        && isNonEmptyStr(d.reason, 800)
+        && isNonEmptyStr(d.consequences, 800)
+        && (d.status in ['EN_ATTENTE_VALIDATION', 'APPROUVE', 'REFUSE'])
+        && d.createdBy == 'CORIA'
+        && d.createdAt is string;
+    }
+
     // Health check document
     match /test/connection {
       allow get: if true;
@@ -424,6 +461,60 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isValidId(logId) && isAdmin() && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    // CORIA conversations (strictly private to user UID for CLIENT; Admin only for OWNER)
+    match /coriaConversations/{convId} {
+      allow get: if isValidId(convId) && (
+        (isSignedIn() && existing().mode == 'CLIENT' && existing().userId == request.auth.uid)
+        || isAdmin()
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.mode == 'CLIENT' && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(convId)
+        && isSignedIn()
+        && isValidCoriaConversation(incoming())
+        && incoming().id == convId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().mode == 'CLIENT' && incoming().userId == request.auth.uid)
+          || (incoming().mode == 'OWNER' && isAdmin())
+        );
+      allow update: if isValidId(convId)
+        && isSignedIn()
+        && isValidCoriaConversation(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().mode == existing().mode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().mode == 'CLIENT' && isOwnerUid(existing().userId))
+          || (existing().mode == 'OWNER' && isAdmin())
+        );
+      allow delete: if isValidId(convId) && (
+        (isSignedIn() && existing().mode == 'CLIENT' && existing().userId == request.auth.uid)
+        || isAdmin()
+      );
+    }
+
+    // CORIA owner action proposals (Admin only, immutable financial history)
+    match /coriaProposals/{propId} {
+      allow get: if isValidId(propId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(propId)
+        && isAdmin()
+        && isValidCoriaProposal(incoming())
+        && incoming().id == propId
+        && incoming().status == 'EN_ATTENTE_VALIDATION';
+      allow update: if isValidId(propId)
+        && isAdmin()
+        && isValidCoriaProposal(incoming())
+        && incoming().id == existing().id
+        && incoming().actionType == existing().actionType
+        && incoming().targetId == existing().targetId
+        && (incoming().status in ['APPROUVE', 'REFUSE']);
+      allow delete: if false;
     }
   }
 }

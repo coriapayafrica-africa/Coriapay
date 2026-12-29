@@ -20,6 +20,7 @@ import {
   Settings,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Users,
   XCircle,
 } from 'lucide-react';
@@ -46,6 +47,7 @@ import {
   OperatorsPanel,
   PricingPanel,
 } from '../components/admin/AdminCatalogPanels';
+import { CoriaOwnerCopilot } from '../components/coria/CoriaOwnerCopilot';
 import { useCoriapay } from '../context/CoriapayContext';
 import {
   adminCreateRefund,
@@ -244,6 +246,7 @@ export function AdminPage() {
 
   const menu: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'Tableau de bord', icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: 'coria', label: 'CORIA Copilote', icon: <Sparkles className="w-4 h-4 text-[#F28C28]" /> },
     { id: 'transactions', label: 'Transactions', icon: <ListChecks className="w-4 h-4" /> },
     { id: 'requests', label: 'Nouvelles demandes', icon: <Activity className="w-4 h-4" /> },
     { id: 'payments', label: 'Paiements', icon: <CreditCard className="w-4 h-4" /> },
@@ -331,6 +334,30 @@ export function AdminPage() {
             </button>
           </div>
         </div>
+
+        {/* CORIA OWNER COPILOT */}
+        {tab === 'coria' && (
+          <CoriaOwnerCopilot
+            ownerSessionToken={ownerSessionToken}
+            adminUid={adminUid}
+            adminEmail={adminEmail}
+            countries={countries}
+            operators={operators}
+            pricingRules={pricingRules}
+            transactions={transactions}
+            payments={payments}
+            tickets={tickets}
+            kycSubmissions={kycSubmissions}
+            users={users}
+            recentAuthFailures={
+              serverAudit
+                ? serverAudit.events.filter((ev) => !ev.success).length
+                : 0
+            }
+            onRefresh={refreshAll}
+            pushToast={pushToast}
+          />
+        )}
 
         {/* OVERVIEW */}
         {tab === 'overview' && (

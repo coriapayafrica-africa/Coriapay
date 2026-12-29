@@ -2,7 +2,6 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
-  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -31,6 +30,11 @@ import type {
   UserProfile,
 } from '../types/coriapay';
 import { tr } from '../utils/i18n';
+import {
+  parseFirebaseEmailActionParams,
+  sendFreshEmailVerification,
+  syncEmailVerificationWithProfile,
+} from '../utils/firebaseEmailVerification';
 
 export interface ToastMessage {
   id: string;
@@ -65,8 +69,9 @@ interface CoriapayContextValue {
   closeOwnerGate: () => void;
   setOwnerSession: (token: string, email: string, idleTimeoutMs: number) => void;
   logoutOwner: () => Promise<void>;
-  registerLogoTap: () => void;
+  registerLogoTap: () => boolean;
   refreshProfile: () => Promise<void>;
+  resendVerificationEmail: () => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
   registerWithEmail: (params: {
@@ -107,15 +112,32 @@ interface CoriapayContextValue {
 
 const CoriapayContext = createContext<CoriapayContextValue | null>(null);
 
-const PUBLIC_ROUTES: AppRoute[] = ['home', 'login', 'register', 'forgot-password'];
+const PUBLIC_ROUTES: AppRoute[] = [
+  'home',
+  'login',
+  'register',
+  'forgot-password',
+  'verify-email',
+];
 
 function resolveRouteFromHash(): AppRoute {
-  const raw = window.location.hash.replace(/^#\/?/, '').trim();
+  // Prioritize Firebase email verification action links or return redirects
+  // regardless of hash or existing browser session.
+  const actionParams = parseFirebaseEmailActionParams();
+  if (
+    (actionParams.oobCode && (!actionParams.mode || actionParams.mode === 'verifyEmail')) ||
+    actionParams.verifyReturn
+  ) {
+    return 'verify-email';
+  }
+
+  const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0].trim();
   const valid: AppRoute[] = [
     'home',
     'login',
     'register',
     'forgot-password',
+    'verify-email',
     'dashboard',
     'new-transfer',
     'confirm-transfer',
@@ -199,17 +221,18 @@ export function CoriapayProvider({ children }: { children: React.ReactNode }) {
     setOwnerGateOpen(false);
   }, []);
 
-  const registerLogoTap = useCallback(() => {
+  const registerLogoTap = useCallback((): boolean => {
     const now = Date.now();
-    const windowMs = 3500;
+    const windowMs = 4000;
     const recent = logoTapTimestampsRef.current.filter((ts) => now - ts <= windowMs);
     recent.push(now);
     if (recent.length >= 6) {
       logoTapTimestampsRef.current = [];
       openOwnerGate();
-    } else {
-      logoTapTimestampsRef.current = recent;
+      return true;
     }
+    logoTapTimestampsRef.current = recent;
+    return false;
   }, [openOwnerGate]);
 
   const setOwnerSession = useCallback((token: string, email: string, idleTimeoutMs: number) => {
@@ -353,6 +376,17 @@ export function CoriapayProvider({ children }: { children: React.ReactNode }) {
 
       if (snap.exists()) {
         const existingData = snap.data() as UserProfile;
+        if (fbUser.emailVerified && !existingData.emailVerified) {
+          existingData.emailVerified = true;
+          try {
+            await updateDoc(ref, {
+              emailVerified: true,
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // keep local state synchronized even if offline
+          }
+        }
         setProfile(existingData);
         if (existingData.language) setLanguageState(existingData.language);
         if (existingData.theme) setThemeState(existingData.theme);
@@ -393,9 +427,35 @@ export function CoriapayProvider({ children }: { children: React.ReactNode }) {
   );
 
   const refreshProfile = useCallback(async () => {
-    if (!firebaseUser) return;
-    await ensureUserProfile(firebaseUser);
+    const current = auth.currentUser || firebaseUser;
+    if (!current) return;
+    try {
+      await current.reload();
+    } catch {
+      // continue with cached user if network unreachable
+    }
+    const fresh = auth.currentUser || current;
+    setFirebaseUser(fresh);
+    await ensureUserProfile(fresh);
   }, [ensureUserProfile, firebaseUser]);
+
+  const resendVerificationEmail = useCallback(async () => {
+    const current = auth.currentUser || firebaseUser;
+    if (!current) {
+      pushToast('info', 'Veuillez vous connecter pour recevoir un nouveau lien de vérification.');
+      navigate('login');
+      return;
+    }
+    await current.reload();
+    if (current.emailVerified) {
+      await syncEmailVerificationWithProfile(current);
+      await ensureUserProfile(current);
+      pushToast('success', 'Votre adresse e-mail est déjà vérifiée.');
+      return;
+    }
+    await sendFreshEmailVerification(current);
+    pushToast('success', 'Un nouveau lien de vérification a été envoyé à votre boîte de réception.');
+  }, [ensureUserProfile, firebaseUser, navigate, pushToast]);
 
   // Boot Firebase connectivity + catalog + auth listener
   useEffect(() => {
@@ -426,6 +486,23 @@ export function CoriapayProvider({ children }: { children: React.ReactNode }) {
     });
     return () => unsub();
   }, [ensureUserProfile, reloadCatalog]);
+
+  // Keep emailVerified automatically fresh when the user returns to the app after clicking their inbox link
+  useEffect(() => {
+    const onFocusOrVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      const current = auth.currentUser;
+      if (!current || current.emailVerified) return;
+      void syncEmailVerificationWithProfile(current).then((verified) => {
+        if (verified && auth.currentUser) {
+          setFirebaseUser(auth.currentUser);
+          void ensureUserProfile(auth.currentUser);
+        }
+      });
+    };
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => document.removeEventListener('visibilitychange', onFocusOrVisible);
+  }, [ensureUserProfile]);
 
   // Route guard for private routes
   useEffect(() => {
@@ -487,7 +564,7 @@ export function CoriapayProvider({ children }: { children: React.ReactNode }) {
         const fullName = `${params.firstName.trim()} ${params.lastName.trim()}`.trim();
         await firebaseUpdateProfile(cred.user, { displayName: fullName });
         try {
-          await sendEmailVerification(cred.user);
+          await sendFreshEmailVerification(cred.user);
         } catch {
           // non-blocking
         }
@@ -597,6 +674,7 @@ export function CoriapayProvider({ children }: { children: React.ReactNode }) {
     logoutOwner,
     registerLogoTap,
     refreshProfile,
+    resendVerificationEmail,
     signInWithGoogle,
     loginWithEmail,
     registerWithEmail,
@@ -653,6 +731,12 @@ function mapAuthError(error: unknown): string {
       return `Domaine non autorisé (${window.location.hostname}). Ajoutez-le dans Firebase Console → Authentication → Paramètres → Domaines autorisés.`;
     case 'auth/popup-blocked':
       return 'La fenêtre de connexion Google a été bloquée par votre navigateur. Autorisez les fenêtres pop-up ou utilisez E-mail/Mot de passe.';
+    case 'auth/expired-action-code':
+      return 'Ce lien de vérification a expiré. Demandez un nouveau lien.';
+    case 'auth/invalid-action-code':
+      return 'Ce lien a déjà été utilisé ou n’est plus valide.';
+    case 'auth/user-token-expired':
+      return 'Votre session a expiré. Veuillez vous reconnecter.';
     case 'auth/too-many-requests':
       return 'Trop de tentatives. Veuillez réessayer dans quelques instants.';
     default:
