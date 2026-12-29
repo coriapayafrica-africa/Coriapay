@@ -443,9 +443,12 @@ export function CoriapayProvider({ children }: { children: React.ReactNode }) {
       pushToast('success', 'Connexion réussie à votre espace CORIAPAY.');
       navigate('dashboard');
     } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : 'Erreur lors de la connexion Google.';
-      if (!msg.includes('popup-closed-by-user')) {
-        pushToast('error', msg);
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code: string }).code)
+          : '';
+      if (code !== 'auth/popup-closed-by-user') {
+        pushToast('error', mapAuthError(error));
       }
       throw error;
     }
@@ -646,6 +649,10 @@ function mapAuthError(error: unknown): string {
       return "Le fournisseur E-mail/Mot de passe doit être activé dans la console Firebase. Utilisez Google en attendant.";
     case 'auth/invalid-email':
       return "Le format de l'adresse e-mail est invalide.";
+    case 'auth/unauthorized-domain':
+      return `Domaine non autorisé (${window.location.hostname}). Ajoutez-le dans Firebase Console → Authentication → Paramètres → Domaines autorisés.`;
+    case 'auth/popup-blocked':
+      return 'La fenêtre de connexion Google a été bloquée par votre navigateur. Autorisez les fenêtres pop-up ou utilisez E-mail/Mot de passe.';
     case 'auth/too-many-requests':
       return 'Trop de tentatives. Veuillez réessayer dans quelques instants.';
     default:
