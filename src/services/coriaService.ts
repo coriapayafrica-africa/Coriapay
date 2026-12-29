@@ -116,17 +116,29 @@ async function coriaFetch<T>(
       try {
         data = JSON.parse(rawText) as Partial<T> & { message?: string; error?: string };
       } catch {
-        // Non-JSON response (e.g. HTML 502/504 from reverse proxy)
+        // Non-JSON response (e.g. HTML 404 when backend server.ts is not running on this URL, or 502/504 from reverse proxy)
         data = {
           error: `HTTP_${res.status}`,
           message:
-            res.status === 504
+            res.status === 404
+              ? "Service backend CORIA introuvable sur cette URL (HTTP 404). L'application doit être exécutée avec son serveur Node/Express (server.ts) — un hébergement statique ou un ancien aperçu ne sert pas /api/*."
+              : res.status === 504
               ? "Délai d’attente dépassé côté serveur. Veuillez réessayer."
               : res.status === 502 || res.status === 503
               ? "Le service serveur n’a pas répondu correctement (HTTP " + res.status + "). Réessayez."
               : `Réponse inattendue du serveur (HTTP ${res.status}).`,
         } as Partial<T> & { message?: string; error?: string };
       }
+    } else if (!res.ok) {
+      data = {
+        error: `HTTP_${res.status}`,
+        message:
+          res.status === 404
+            ? "Service backend CORIA introuvable sur cette URL (HTTP 404). L'application doit être exécutée avec son serveur Node/Express (server.ts) — un hébergement statique ou un ancien aperçu ne sert pas /api/*."
+            : res.status === 504
+            ? "Délai d’attente dépassé côté serveur. Veuillez réessayer."
+            : `Réponse vide du serveur (HTTP ${res.status}).`,
+      } as Partial<T> & { message?: string; error?: string };
     }
     return { ok: res.ok, status: res.status, data };
   } catch (err) {

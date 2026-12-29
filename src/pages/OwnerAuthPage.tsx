@@ -17,6 +17,41 @@ import { useCoriapay } from '../context/CoriapayContext';
 
 type GateStep = 'loading' | 'claim' | 'credentials' | 'otp';
 
+async function readOwnerJson<T>(res: Response): Promise<Partial<T> & { error?: string; message?: string }> {
+  type OwnerResp = Partial<T> & { error?: string; message?: string };
+  const raw = await res.text();
+  if (!raw) {
+    return (res.status === 404
+      ? {
+          error: 'HTTP_404',
+          message:
+            "Service d'authentification introuvable sur cette URL (HTTP 404). Vérifiez que le serveur backend (server.ts) est bien démarré et publié sur cette adresse.",
+        }
+      : {}) as OwnerResp;
+  }
+  try {
+    return JSON.parse(raw) as OwnerResp;
+  } catch {
+    if (res.status === 404) {
+      return {
+        error: 'HTTP_404',
+        message:
+          "Service d'authentification introuvable sur cette URL (HTTP 404). Le serveur backend Node/Express (server.ts) n'est pas actif sur cet hébergement.",
+      } as OwnerResp;
+    }
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      return {
+        error: `HTTP_${res.status}`,
+        message: `Le serveur de vérification n’a pas répondu correctement (HTTP ${res.status}). Réessayez.`,
+      } as OwnerResp;
+    }
+    return {
+      error: `HTTP_${res.status}`,
+      message: `Réponse inattendue du serveur de vérification (HTTP ${res.status}).`,
+    } as OwnerResp;
+  }
+}
+
 export function OwnerAuthPage() {
   const { closeOwnerGate, setOwnerSession, pushToast } = useCoriapay();
 
@@ -43,10 +78,15 @@ export function OwnerAuthPage() {
     setError(null);
     try {
       const res = await fetch('/api/owner/status');
-      const data = (await res.json()) as {
+      const data = await readOwnerJson<{
         needsFirstRunSetup: boolean;
         emailTransportConfigured: boolean;
-      };
+      }>(res);
+      if (!res.ok) {
+        setError(data.message || `Service de vérification indisponible (HTTP ${res.status}).`);
+        setStep('credentials');
+        return;
+      }
       setEmailTransportConfigured(Boolean(data.emailTransportConfigured));
       setStep(data.needsFirstRunSetup ? 'claim' : 'credentials');
     } catch {
@@ -79,7 +119,7 @@ export function OwnerAuthPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, newPassword, confirmPassword }),
       });
-      const data = (await res.json()) as { ok?: boolean; message?: string };
+      const data = await readOwnerJson<{ ok?: boolean; message?: string }>(res);
       if (!res.ok) {
         setError(data.message || 'Impossible de finaliser la configuration.');
         return;
@@ -106,14 +146,14 @@ export function OwnerAuthPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
       });
-      const data = (await res.json()) as {
+      const data = await readOwnerJson<{
         error?: string;
         message?: string;
         challengeId?: string;
         emailMasked?: string;
         expiresInSec?: number;
         resendCooldownSec?: number;
-      };
+      }>(res);
       if (!res.ok) {
         if (data.error === 'SETUP_REQUIRED') {
           setStep('claim');
@@ -158,12 +198,12 @@ export function OwnerAuthPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ challengeId, code: cleaned }),
       });
-      const data = (await res.json()) as {
+      const data = await readOwnerJson<{
         token?: string;
         email?: string;
         idleTimeoutMs?: number;
         message?: string;
-      };
+      }>(res);
       if (!res.ok || !data.token || !data.email) {
         setError(data.message || 'Code de vérification invalide.');
         return;
@@ -188,11 +228,11 @@ export function OwnerAuthPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ challengeId }),
       });
-      const data = (await res.json()) as {
+      const data = await readOwnerJson<{
         expiresInSec?: number;
         resendCooldownSec?: number;
         message?: string;
-      };
+      }>(res);
       if (!res.ok) {
         setError(data.message || 'Impossible de renvoyer le code.');
         return;

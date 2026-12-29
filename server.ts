@@ -262,6 +262,14 @@ registerOwnerAuthRoutes(app, QUOTE_SECRET);
 // Register CORIA intelligent assistant routes (client + Bearer-protected owner copilot + proof analyzer)
 registerCoriaRoutes(app);
 
+// Never let unknown /api/* requests fall through to HTML SPA fallback
+app.use('/api', (req, res) => {
+  res.status(404).json({
+    error: 'API_ROUTE_NOT_FOUND',
+    message: `Route API introuvable : ${req.method} ${req.originalUrl}`,
+  });
+});
+
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
 
