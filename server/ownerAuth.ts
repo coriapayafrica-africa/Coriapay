@@ -92,10 +92,58 @@ export interface OwnerAuditEvent {
   detail: string;
 }
 
+let activeHmacSecret = '';
 const otpChallenges = new Map<string, OtpChallenge>();
+const consumedChallengeIds = new Set<string>();
 const sessions = new Map<string, OwnerSession>();
+const revokedSessionIds = new Set<string>();
 const rateLimits = new Map<string, RateLimitEntry>();
 const auditEvents: OwnerAuditEvent[] = [];
+
+interface SignedOtpPayload {
+  id: string;
+  email: string;
+  codeHash: string;
+  exp: number;
+  resendAt: number;
+}
+
+interface SignedSessionPayload {
+  jti: string;
+  email: string;
+  role: 'OWNER';
+  iat: number;
+  exp: number;
+}
+
+function signToken<T extends object>(prefix: string, payload: T, secret: string): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', secret)
+    .update(`${prefix}.${encoded}`)
+    .digest('base64url');
+  return `${prefix}.${encoded}.${sig}`;
+}
+
+function verifySignedToken<T>(token: string, prefix: string, secret: string): T | null {
+  const parts = token.split('.');
+  if (parts.length !== 3 || parts[0] !== prefix) return null;
+  const [, encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const expected = crypto
+    .createHmac('sha256', secret)
+    .update(`${prefix}.${encoded}`)
+    .digest('base64url');
+  const providedBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expected);
+  if (providedBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return null;
+  try {
+    return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as T;
+  } catch {
+    return null;
+  }
+}
 
 const claimSchema = z.object({
   email: z.string().email().max(180),
@@ -109,12 +157,12 @@ const loginSchema = z.object({
 });
 
 const verifyOtpSchema = z.object({
-  challengeId: z.string().min(16).max(128),
+  challengeId: z.string().min(16).max(1024),
   code: z.string().regex(/^\d{6}$/),
 });
 
 const resendOtpSchema = z.object({
-  challengeId: z.string().min(16).max(128),
+  challengeId: z.string().min(16).max(1024),
 });
 
 function sha256(value: string): string {
@@ -323,10 +371,33 @@ function validateAndTouchSession(req: Request): OwnerSession | null {
   const rawToken = extractBearerToken(req);
   if (!rawToken) return null;
   const tokenHash = sha256(rawToken);
-  const session = sessions.get(tokenHash);
+  const now = Date.now();
+
+  let session = sessions.get(tokenHash);
+  if (!session && activeHmacSecret) {
+    const verified = verifySignedToken<SignedSessionPayload>(rawToken, 'os1', activeHmacSecret);
+    if (!verified || verified.role !== 'OWNER' || verified.email !== OWNER_EMAIL) {
+      return null;
+    }
+    if (revokedSessionIds.has(verified.jti) || now > verified.exp) {
+      return null;
+    }
+    session = {
+      tokenHash,
+      email: verified.email,
+      role: 'OWNER',
+      createdAt: verified.iat,
+      lastActivityAt: now,
+      expiresAt: verified.exp,
+      ip: getClientIp(req),
+      userAgent: getUserAgent(req),
+    };
+    sessions.set(tokenHash, session);
+    return session;
+  }
+
   if (!session) return null;
 
-  const now = Date.now();
   if (now > session.expiresAt) {
     sessions.delete(tokenHash);
     pushAudit('session_expired', false, req, 'Session expirée (durée maximale atteinte).');
@@ -420,6 +491,7 @@ export function requireOwnerSession(req: Request, res: Response, next: NextFunct
 }
 
 export function registerOwnerAuthRoutes(app: import('express').Express, hmacSecret: string): void {
+  activeHmacSecret = hmacSecret;
   // Status check — intentionally leaks NO email, NO phone, NO secrets
   app.get('/api/owner/status', (_req, res) => {
     const passwordState = getPasswordState();
@@ -573,20 +645,28 @@ export function registerOwnerAuthRoutes(app: import('express').Express, hmacSecr
       if (existing.email === OWNER_EMAIL) otpChallenges.delete(id);
     }
 
-    const challengeId = crypto.randomBytes(24).toString('hex');
+    const rawChallengeId = crypto.randomBytes(16).toString('hex');
     const code = crypto.randomInt(100_000, 1_000_000).toString();
     const codeHash = crypto
       .createHmac('sha256', hmacSecret)
-      .update(`${code}:${challengeId}`)
+      .update(`${code}:${rawChallengeId}`)
       .digest('hex');
 
     const now = Date.now();
-    otpChallenges.set(challengeId, {
-      id: challengeId,
+    const expiresAt = now + OTP_TTL_MS;
+    const resendAvailableAt = now + OTP_RESEND_COOLDOWN_MS;
+    const challengeToken = signToken<SignedOtpPayload>(
+      'oc1',
+      { id: rawChallengeId, email: OWNER_EMAIL, codeHash, exp: expiresAt, resendAt: resendAvailableAt },
+      hmacSecret
+    );
+
+    otpChallenges.set(rawChallengeId, {
+      id: rawChallengeId,
       email: OWNER_EMAIL,
       codeHash,
-      expiresAt: now + OTP_TTL_MS,
-      resendAvailableAt: now + OTP_RESEND_COOLDOWN_MS,
+      expiresAt,
+      resendAvailableAt,
       attempts: 0,
       used: false,
       createdAt: now,
@@ -596,7 +676,7 @@ export function registerOwnerAuthRoutes(app: import('express').Express, hmacSecr
     try {
       await sendOwnerOtpEmail(OWNER_EMAIL, code, Math.round(OTP_TTL_MS / 60_000));
     } catch (smtpErr: unknown) {
-      otpChallenges.delete(challengeId);
+      otpChallenges.delete(rawChallengeId);
       const errCode =
         typeof smtpErr === 'object' && smtpErr !== null && 'code' in smtpErr
           ? String((smtpErr as { code: string }).code)
@@ -630,14 +710,14 @@ export function registerOwnerAuthRoutes(app: import('express').Express, hmacSecr
     pushAudit('otp_sent', true, req, 'Code à usage unique envoyé par e-mail.');
 
     res.json({
-      challengeId,
+      challengeId: challengeToken,
       emailMasked: maskEmail(OWNER_EMAIL),
       expiresInSec: Math.round(OTP_TTL_MS / 1000),
       resendCooldownSec: Math.round(OTP_RESEND_COOLDOWN_MS / 1000),
     });
   });
 
-  // Resend OTP respecting cooldown
+  // Resend OTP respecting cooldown (supports signed stateless challenge across serverless instances)
   app.post('/api/owner/resend-otp', async (req, res) => {
     const parsed = resendOtpSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -645,15 +725,22 @@ export function registerOwnerAuthRoutes(app: import('express').Express, hmacSecr
       return;
     }
 
-    const challenge = otpChallenges.get(parsed.data.challengeId);
-    if (!challenge || challenge.used) {
+    const signed = verifySignedToken<SignedOtpPayload>(parsed.data.challengeId, 'oc1', hmacSecret);
+    if (!signed || signed.email !== OWNER_EMAIL || consumedChallengeIds.has(signed.id)) {
+      res.status(404).json({ error: 'CHALLENGE_NOT_FOUND', message: 'Demande expirée. Reconnectez-vous.' });
+      return;
+    }
+
+    const existing = otpChallenges.get(signed.id);
+    if (existing?.used) {
       res.status(404).json({ error: 'CHALLENGE_NOT_FOUND', message: 'Demande expirée. Reconnectez-vous.' });
       return;
     }
 
     const now = Date.now();
-    if (now < challenge.resendAvailableAt) {
-      const waitSec = Math.ceil((challenge.resendAvailableAt - now) / 1000);
+    const resendAvailableAt = existing?.resendAvailableAt ?? signed.resendAt;
+    if (now < resendAvailableAt) {
+      const waitSec = Math.ceil((resendAvailableAt - now) / 1000);
       res.status(429).json({
         error: 'RESEND_COOLDOWN',
         retryAfterSec: waitSec,
@@ -662,14 +749,19 @@ export function registerOwnerAuthRoutes(app: import('express').Express, hmacSecr
       return;
     }
 
+    const newId = crypto.randomBytes(16).toString('hex');
     const code = crypto.randomInt(100_000, 1_000_000).toString();
-    challenge.codeHash = crypto
+    const codeHash = crypto
       .createHmac('sha256', hmacSecret)
-      .update(`${code}:${challenge.id}`)
+      .update(`${code}:${newId}`)
       .digest('hex');
-    challenge.expiresAt = now + OTP_TTL_MS;
-    challenge.resendAvailableAt = now + OTP_RESEND_COOLDOWN_MS;
-    challenge.attempts = 0;
+    const expiresAt = now + OTP_TTL_MS;
+    const nextResendAt = now + OTP_RESEND_COOLDOWN_MS;
+    const newChallengeToken = signToken<SignedOtpPayload>(
+      'oc1',
+      { id: newId, email: OWNER_EMAIL, codeHash, exp: expiresAt, resendAt: nextResendAt },
+      hmacSecret
+    );
 
     try {
       await sendOwnerOtpEmail(OWNER_EMAIL, code, Math.round(OTP_TTL_MS / 60_000));
@@ -682,15 +774,29 @@ export function registerOwnerAuthRoutes(app: import('express').Express, hmacSecr
       return;
     }
 
+    consumedChallengeIds.add(signed.id);
+    otpChallenges.delete(signed.id);
+    otpChallenges.set(newId, {
+      id: newId,
+      email: OWNER_EMAIL,
+      codeHash,
+      expiresAt,
+      resendAvailableAt: nextResendAt,
+      attempts: 0,
+      used: false,
+      createdAt: now,
+      ip: getClientIp(req),
+    });
+
     pushAudit('otp_resent', true, req, 'Nouveau code OTP envoyé par e-mail.');
     res.json({
-      challengeId: challenge.id,
+      challengeId: newChallengeToken,
       expiresInSec: Math.round(OTP_TTL_MS / 1000),
       resendCooldownSec: Math.round(OTP_RESEND_COOLDOWN_MS / 1000),
     });
   });
 
-  // Factor 3 verification → issues opaque revocable Bearer session token (in-memory on client only)
+  // Factor 3 verification → issues HMAC-signed Bearer session token (works on both Node server & Vercel Serverless)
   app.post('/api/owner/verify-otp', (req, res) => {
     const ip = getClientIp(req);
     const limit = checkRateLimit(ip);
@@ -710,8 +816,8 @@ export function registerOwnerAuthRoutes(app: import('express').Express, hmacSecr
       return;
     }
 
-    const challenge = otpChallenges.get(parsed.data.challengeId);
-    if (!challenge || challenge.used) {
+    const signed = verifySignedToken<SignedOtpPayload>(parsed.data.challengeId, 'oc1', hmacSecret);
+    if (!signed || signed.email !== OWNER_EMAIL || consumedChallengeIds.has(signed.id)) {
       res.status(401).json({
         error: 'CHALLENGE_INVALID',
         message: 'Demande invalide ou expirée. Veuillez recommencer.',
@@ -720,8 +826,34 @@ export function registerOwnerAuthRoutes(app: import('express').Express, hmacSecr
     }
 
     const now = Date.now();
+    let challenge = otpChallenges.get(signed.id);
+    if (!challenge) {
+      // Cold-start serverless instance: reconstruct from verified HMAC-signed payload
+      challenge = {
+        id: signed.id,
+        email: signed.email,
+        codeHash: signed.codeHash,
+        expiresAt: signed.exp,
+        resendAvailableAt: signed.resendAt,
+        attempts: 0,
+        used: false,
+        createdAt: now,
+        ip,
+      };
+      otpChallenges.set(signed.id, challenge);
+    }
+
+    if (challenge.used) {
+      res.status(401).json({
+        error: 'CHALLENGE_INVALID',
+        message: 'Demande invalide ou expirée. Veuillez recommencer.',
+      });
+      return;
+    }
+
     if (now > challenge.expiresAt) {
       otpChallenges.delete(challenge.id);
+      consumedChallengeIds.add(challenge.id);
       pushAudit('otp_expired', false, req, 'Code OTP expiré.');
       res.status(401).json({
         error: 'OTP_EXPIRED',
@@ -732,6 +864,7 @@ export function registerOwnerAuthRoutes(app: import('express').Express, hmacSecr
 
     if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
       otpChallenges.delete(challenge.id);
+      consumedChallengeIds.add(challenge.id);
       recordFailure(ip);
       pushAudit('otp_max_attempts', false, req, 'Nombre maximal de tentatives OTP atteint.');
       res.status(429).json({
@@ -769,10 +902,17 @@ export function registerOwnerAuthRoutes(app: import('express').Express, hmacSecr
 
     // Consume single-use challenge immediately
     challenge.used = true;
+    consumedChallengeIds.add(challenge.id);
     otpChallenges.delete(challenge.id);
     clearFailures(ip);
 
-    const token = crypto.randomBytes(32).toString('hex');
+    const jti = crypto.randomBytes(16).toString('hex');
+    const expiresAt = now + SESSION_MAX_MS;
+    const token = signToken<SignedSessionPayload>(
+      'os1',
+      { jti, email: OWNER_EMAIL, role: 'OWNER', iat: now, exp: expiresAt },
+      hmacSecret
+    );
     const tokenHash = sha256(token);
     const session: OwnerSession = {
       tokenHash,
@@ -780,7 +920,7 @@ export function registerOwnerAuthRoutes(app: import('express').Express, hmacSecr
       role: 'OWNER',
       createdAt: now,
       lastActivityAt: now,
-      expiresAt: now + SESSION_MAX_MS,
+      expiresAt,
       ip,
       userAgent: getUserAgent(req),
     };
@@ -815,8 +955,12 @@ export function registerOwnerAuthRoutes(app: import('express').Express, hmacSecr
   app.post('/api/owner/logout', (req, res) => {
     const rawToken = extractBearerToken(req);
     if (rawToken) {
+      const verified = verifySignedToken<SignedSessionPayload>(rawToken, 'os1', hmacSecret);
+      if (verified?.jti) {
+        revokedSessionIds.add(verified.jti);
+      }
       const hash = sha256(rawToken);
-      if (sessions.delete(hash)) {
+      if (sessions.delete(hash) || verified) {
         pushAudit('logout', true, req, 'Déconnexion manuelle et révocation du jeton.');
       }
     }
