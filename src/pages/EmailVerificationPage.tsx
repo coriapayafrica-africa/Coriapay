@@ -74,7 +74,7 @@ export function EmailVerificationPage() {
             setStatus('expired');
             return;
           }
-          // For invalid-action-code, check if the signed-in user is already verified
+          // Ignore stale session token errors during pre-check; applyActionCode does not need an ID token.
           if (checkCode === 'auth/invalid-action-code') {
             try {
               const verified = await syncEmailVerificationWithProfile(auth.currentUser);

@@ -504,6 +504,13 @@ export function CoriapayProvider({ children }: { children: React.ReactNode }) {
     return () => document.removeEventListener('visibilitychange', onFocusOrVisible);
   }, [ensureUserProfile]);
 
+  // Immediately re-evaluate admin role once the private owner session opens
+  useEffect(() => {
+    if (ownerSessionEmail && firebaseUser) {
+      void ensureUserProfile(firebaseUser);
+    }
+  }, [ensureUserProfile, firebaseUser, ownerSessionEmail]);
+
   // Route guard for private routes
   useEffect(() => {
     if (!authReady) return;
@@ -563,10 +570,12 @@ export function CoriapayProvider({ children }: { children: React.ReactNode }) {
         );
         const fullName = `${params.firstName.trim()} ${params.lastName.trim()}`.trim();
         await firebaseUpdateProfile(cred.user, { displayName: fullName });
+        let verificationSent = true;
         try {
           await sendFreshEmailVerification(cred.user);
-        } catch {
-          // non-blocking
+        } catch (verifyErr) {
+          verificationSent = false;
+          console.error('Verification email dispatch failed on signup:', verifyErr);
         }
         const profileDoc: UserProfile = {
           uid: cred.user.uid,
@@ -588,7 +597,14 @@ export function CoriapayProvider({ children }: { children: React.ReactNode }) {
         };
         await setDoc(doc(db, 'users', cred.user.uid), profileDoc);
         setProfile(profileDoc);
-        pushToast('success', 'Compte créé avec succès. Bienvenue sur CORIAPAY !');
+        if (verificationSent) {
+          pushToast('success', 'Compte créé ! Vérifiez votre boîte e-mail pour confirmer votre adresse.');
+        } else {
+          pushToast(
+            'info',
+            "Compte créé, mais l’e-mail de vérification n’a pas pu partir immédiatement. Cliquez sur « Renvoyer » depuis votre profil."
+          );
+        }
         navigate('dashboard');
       } catch (error: unknown) {
         pushToast('error', mapAuthError(error));

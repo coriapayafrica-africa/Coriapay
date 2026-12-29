@@ -4,7 +4,8 @@ import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { requireOwnerSession } from './ownerAuth.ts';
 
-const CORIA_MODEL = 'gemini-helium';
+const CORIA_MODEL = 'gemini-3.5-flash-lite';
+const CORIA_REQUEST_TIMEOUT_MS = 25_000;
 const MAX_UPLOAD_BASE64_LEN = 11_000_000; // ~8 MB decoded
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
@@ -427,28 +428,66 @@ const langInstruction = (lang: 'fr' | 'en' | 'ha') =>
     ? 'Respond in simple Hausa (Hausa) when possible, keeping CORIAPAY official status codes and FCFA amounts exact.'
     : 'Réponds en français simple, chaleureux, précis, rassurant et pédagogique, adapté aux utilisateurs africains.';
 
-function mapGeminiError(err: unknown): { status: number; code: string; message: string } {
+function mapGeminiError(err: unknown, context: string): { status: number; code: string; message: string } {
   const raw = err instanceof Error ? err.message : String(err);
-  if (raw === 'GEMINI_API_KEY_MISSING' || raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED')) {
+  console.error(`[CORIA:${context}] Upstream error:`, raw.slice(0, 400));
+
+  if (raw === 'GEMINI_API_KEY_MISSING') {
     return {
       status: 503,
-      code: 'GEMINI_KEY_ERROR',
+      code: 'GEMINI_KEY_MISSING',
       message:
-        "Le service intelligent CORIA n'est pas encore activé (vérifiez la clé API dans Settings → Secrets).",
+        "Clé API Gemini manquante (GEMINI_API_KEY). Ajoutez-la dans Settings → Secrets puis redémarrez le serveur.",
+    };
+  }
+  if (raw.includes('API_KEY_INVALID') || raw.includes('API key not valid') || raw.includes('PERMISSION_DENIED')) {
+    return {
+      status: 503,
+      code: 'GEMINI_KEY_INVALID',
+      message:
+        "La clé API Gemini configurée (GEMINI_API_KEY) est invalide ou n’a pas les autorisations nécessaires.",
+    };
+  }
+  if (raw.includes('TIMEOUT') || raw.includes('aborted') || raw.includes('DEADLINE_EXCEEDED')) {
+    return {
+      status: 504,
+      code: 'GEMINI_TIMEOUT',
+      message: 'Le service intelligent met plus de temps que prévu à répondre. Réessayez dans quelques secondes.',
     };
   }
   if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
     return {
       status: 429,
       code: 'GEMINI_QUOTA',
-      message: 'CORIA reçoit beaucoup de demandes actuellement. Réessayez dans un instant.',
+      message: 'Limite d’utilisation temporairement atteinte. Réessayez dans un instant.',
+    };
+  }
+  if (raw.includes('NOT_FOUND') || raw.includes('model')) {
+    return {
+      status: 502,
+      code: 'GEMINI_MODEL_ERROR',
+      message: `Le modèle IA configuré (${CORIA_MODEL}) n’est pas accessible actuellement.`,
     };
   }
   return {
     status: 502,
     code: 'CORIA_UPSTREAM_ERROR',
-    message: "CORIA n'a pas pu traiter votre demande pour le moment. Veuillez réessayer.",
+    message: "Le service intelligent a rencontré une erreur de communication. Réessayez dans un instant.",
   };
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms = CORIA_REQUEST_TIMEOUT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('TIMEOUT')), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export function registerCoriaRoutes(app: Express): void {
@@ -555,11 +594,25 @@ export function registerCoriaRoutes(app: Express): void {
       '- Distingue clairement une information vérifiée (retournée par un outil), une information déclarée, une recommandation ou une action en attente.',
       '- Si une grille tarifaire ou une transaction n’existe pas, dis-le clairement sans rien inventer.',
       `- État utilisateur : ${body.authenticated ? `Connecté (${body.userName || 'Client'})` : 'Visiteur non connecté — invite-le poliment à se connecter pour suivre une transaction ou déposer une réclamation'}.`,
-      `- Pays actifs : ${activeCountries.map((c) => `${c.name} (${c.code}, ${c.dialCode})`).join(', ')}.`,
-      `- Opérateurs actifs : ${activeOperators.map((o) => `${o.name} [${o.countryCode}, id:${o.id}]`).join(', ')}.`,
-      `- Nombre de grilles tarifaires actives : ${body.catalog.pricingRules.filter((r) => r.active).length}.`,
+      `- Pays actifs : ${activeCountries.map((c) => `${c.name} (${c.code}, ${c.dialCode})`).join(', ') || 'Aucun'}.`,
+      `- Opérateurs actifs : ${activeOperators.map((o) => `${o.name} [${o.countryCode}, id:${o.id}]`).join(', ') || 'Aucun'}.`,
+      `- Grilles tarifaires actives (${body.catalog.pricingRules.filter((r) => r.active).length}) : ${body.catalog.pricingRules
+        .filter((r) => r.active)
+        .slice(0, 12)
+        .map(
+          (r) =>
+            `${r.sourceCountry}->${r.destCountry} [${r.sourceOperatorId}/${r.destOperatorId}] ${r.minAmount}-${r.maxAmount} FCFA : fixe ${r.fixedFee} + ${(r.percentFeeBps / 100).toFixed(2)}% (min ${r.minFee}, max ${r.maxFee})`
+        )
+        .join(' ; ') || 'Aucune grille tarifaire configurée'}.`,
+      body.authenticated && body.myTransactions.length > 0
+        ? `- Transactions du client connecté (${body.myTransactions.length}) : ${body.myTransactions
+            .slice(0, 8)
+            .map((t) => `${t.reference} (${t.sourceCountry}->${t.destCountry}, ${t.amount} FCFA, statut:${t.status}, paiement:${t.paymentStatus})`)
+            .join(' ; ')}.`
+        : '- Aucune transaction liée au client connecté.',
       `- Capture dès la demande obligatoire : ${body.catalog.requireTransferScreenshot ? 'Oui' : 'Optionnelle'}.`,
       `- Contact support officiel : ${body.catalog.supportEmail || 'support@coriapay.com'} (${body.catalog.supportHours || 'Lundi au samedi, 8h à 20h'}).`,
+      '- Pour calculer un montant exact, appelle calculate_transfer_fee. Pour préparer une réclamation enregistrable, appelle draft_support_complaint.',
     ].join('\n');
 
     try {
@@ -580,14 +633,16 @@ export function registerCoriaRoutes(app: Express): void {
       let confidenceLabel: string = 'RECOMMANDATION';
       let suggestedRoute: string | undefined;
 
-      // Up to 2 tool-calling continuation rounds
-      let currentInteraction = await ai.interactions.create({
-        model: CORIA_MODEL,
-        input: conversationInput as never,
-        system_instruction: systemInstruction,
-        tools,
-        store: false,
-      });
+      // Up to 2 fast tool-calling continuation rounds with explicit timeout guard
+      let currentInteraction = await withTimeout(
+        ai.interactions.create({
+          model: CORIA_MODEL,
+          input: conversationInput as never,
+          system_instruction: systemInstruction,
+          tools,
+          store: false,
+        })
+      );
 
       let accumulatedSteps: unknown[] = [...conversationInput, ...(currentInteraction.steps ?? [])];
 
@@ -706,13 +761,15 @@ export function registerCoriaRoutes(app: Express): void {
         });
 
         accumulatedSteps = [...accumulatedSteps, ...resultSteps];
-        currentInteraction = await ai.interactions.create({
-          model: CORIA_MODEL,
-          input: accumulatedSteps as never,
-          system_instruction: systemInstruction,
-          tools,
-          store: false,
-        });
+        currentInteraction = await withTimeout(
+          ai.interactions.create({
+            model: CORIA_MODEL,
+            input: accumulatedSteps as never,
+            system_instruction: systemInstruction,
+            tools,
+            store: false,
+          })
+        );
         accumulatedSteps = [...accumulatedSteps, ...(currentInteraction.steps ?? [])];
       }
 
@@ -727,7 +784,7 @@ export function registerCoriaRoutes(app: Express): void {
         suggestedRoute,
       });
     } catch (err) {
-      const mapped = mapGeminiError(err);
+      const mapped = mapGeminiError(err, 'client');
       res.status(mapped.status).json({ error: mapped.code, message: mapped.message });
     }
   });
@@ -826,16 +883,21 @@ export function registerCoriaRoutes(app: Express): void {
       },
     ];
 
+    const precomputedStatsAll = computeOwnerStats(body, 'ALL');
+    const precomputedAnomalies = detectAnomaliesDeterministic(body);
+
     const systemInstruction = [
       "Tu es CORIA, le copilote opérationnel et administratif privé du propriétaire de CORIAPAY.",
       langInstruction(body.language),
       'RÈGLES STRICTES :',
-      '- Utilise UNIQUEMENT les données réelles retournées par tes outils. N’invente JAMAIS de statistiques, de montants ni de références.',
+      '- Utilise UNIQUEMENT les données réelles retournées par tes outils ou fournies ci-dessous. N’invente JAMAIS de statistiques, de montants ni de références.',
       '- Indique toujours la période de référence des statistiques.',
       '- Une anomalie détectée est un SIGNAL À VÉRIFIER, jamais une accusation automatique de fraude.',
       '- Tu ne peux EXÉCUTER aucune action financière, de validation, de remboursement, de suspension ou de suppression toi-même. Prépare systématiquement une proposition Niveau 2 ou 3 via propose_admin_action pour validation humaine explicite.',
       '- Pour toute demande de suppression de compte, rappelle la distinction entre désactivation, suspension temporaire, suppression logique et conservation obligatoire des historiques comptables.',
-      `- Résumé live : ${body.transactions.length} transactions, ${body.payments.filter((p) => p.status === 'EN_ATTENTE').length} paiements en attente, ${body.tickets.filter((t) => t.status === 'OUVERT' || t.status === 'EN_COURS').length} réclamations ouvertes, ${body.kycPendingCount} dossiers KYC en attente.`,
+      `- Résumé live (historique complet) : ${precomputedStatsAll.totalTransactions} transactions (${precomputedStatsAll.pendingTransactions} en cours, ${precomputedStatsAll.completedTransactions} terminées, ${precomputedStatsAll.rejectedTransactions} rejetées), volume terminé ${formatFcfaServer(precomputedStatsAll.completedVolumeFcfa)}, frais bruts ${formatFcfaServer(precomputedStatsAll.grossFeesFcfa)}, revenu net ${formatFcfaServer(precomputedStatsAll.netRevenueFcfa)}.`,
+      `- File d’attente : ${precomputedStatsAll.pendingPayments} paiements en attente, ${precomputedStatsAll.openTickets} réclamations ouvertes, ${precomputedStatsAll.pendingKyc} dossiers KYC en attente.`,
+      `- Anomalies pré-détectées : ${precomputedAnomalies.length}.`,
     ].join('\n');
 
     try {
@@ -857,13 +919,15 @@ export function registerCoriaRoutes(app: Express): void {
       let statsSnapshot: Record<string, unknown> | undefined;
       let confidenceLabel = 'ANALYSE_AUTO';
 
-      let currentInteraction = await ai.interactions.create({
-        model: CORIA_MODEL,
-        input: conversationInput as never,
-        system_instruction: systemInstruction,
-        tools,
-        store: false,
-      });
+      let currentInteraction = await withTimeout(
+        ai.interactions.create({
+          model: CORIA_MODEL,
+          input: conversationInput as never,
+          system_instruction: systemInstruction,
+          tools,
+          store: false,
+        })
+      );
 
       let accumulatedSteps: unknown[] = [...conversationInput, ...(currentInteraction.steps ?? [])];
 
@@ -955,13 +1019,15 @@ export function registerCoriaRoutes(app: Express): void {
         });
 
         accumulatedSteps = [...accumulatedSteps, ...resultSteps];
-        currentInteraction = await ai.interactions.create({
-          model: CORIA_MODEL,
-          input: accumulatedSteps as never,
-          system_instruction: systemInstruction,
-          tools,
-          store: false,
-        });
+        currentInteraction = await withTimeout(
+          ai.interactions.create({
+            model: CORIA_MODEL,
+            input: accumulatedSteps as never,
+            system_instruction: systemInstruction,
+            tools,
+            store: false,
+          })
+        );
         accumulatedSteps = [...accumulatedSteps, ...(currentInteraction.steps ?? [])];
       }
 
@@ -975,7 +1041,7 @@ export function registerCoriaRoutes(app: Express): void {
         statsSnapshot,
       });
     } catch (err) {
-      const mapped = mapGeminiError(err);
+      const mapped = mapGeminiError(err, 'owner');
       res.status(mapped.status).json({ error: mapped.code, message: mapped.message });
     }
   });
@@ -1040,25 +1106,28 @@ export function registerCoriaRoutes(app: Express): void {
         required: ['legibility', 'summary'],
       };
 
-      const interaction = await ai.interactions.create({
-        model: CORIA_MODEL,
-        input: [
-          contentBlock,
-          {
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: CORIA_MODEL,
+          input: [
+            contentBlock,
+            {
+              type: 'text',
+              text:
+                'Examine ce justificatif / capture Mobile Money / reçu / message d’erreur et extrais UNIQUEMENT les informations réellement visibles sans rien inventer. Si une information n’est pas lisible, renvoie null.',
+            },
+          ],
+          system_instruction:
+            'Tu es le module d’extraction documentaire de CORIAPAY. Ne devine jamais un chiffre illisible. Ne confirme jamais un paiement.',
+          response_format: {
             type: 'text',
-            text:
-              'Examine ce justificatif / capture Mobile Money / reçu / message d’erreur et extrais UNIQUEMENT les informations réellement visibles sans rien inventer. Si une information n’est pas lisible, renvoie null.',
+            mime_type: 'application/json',
+            schema: extractionSchema,
           },
-        ],
-        system_instruction:
-          'Tu es le module d’extraction documentaire de CORIAPAY. Ne devine jamais un chiffre illisible. Ne confirme jamais un paiement.',
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: extractionSchema,
-        },
-        store: false,
-      });
+          store: false,
+        }),
+        30_000
+      );
 
       const rawJson = interaction.output_text?.trim() || '{}';
       const extracted = JSON.parse(rawJson) as {
@@ -1235,7 +1304,7 @@ export function registerCoriaRoutes(app: Express): void {
         transactionRef: expectedTransaction?.reference,
       });
     } catch (err) {
-      const mapped = mapGeminiError(err);
+      const mapped = mapGeminiError(err, 'analyze-proof');
       res.status(mapped.status).json({ error: mapped.code, message: mapped.message });
     }
   });

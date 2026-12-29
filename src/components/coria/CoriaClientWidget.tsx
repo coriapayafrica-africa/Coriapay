@@ -230,6 +230,7 @@ export function CoriaClientWidget() {
       setMessages(finalMessages);
       void persistMessages(finalMessages, activeConvId, language);
     } catch (err) {
+      setInput(text);
       const errorMsg: CoriaMessage = {
         id: makeSafeId('msg'),
         role: 'assistant',

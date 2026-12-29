@@ -5,9 +5,21 @@ import type { NextFunction, Request, Response } from 'express';
 import nodemailer from 'nodemailer';
 import { z } from 'zod';
 
+function cleanEnv(raw: string | undefined): string {
+  const trimmed = (raw || '').trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 const OWNER_HASH_FILE = path.resolve(process.cwd(), '.coriapay-owner.hash.json');
-const OWNER_EMAIL = (process.env.OWNER_EMAIL || 'coriapayafrica@gmail.com').trim().toLowerCase();
-const OWNER_PHONE = (process.env.OWNER_PHONE || '+2290159669946').trim();
+const OWNER_EMAIL = (cleanEnv(process.env.OWNER_EMAIL) || 'coriapayafrica@gmail.com').toLowerCase();
+const OWNER_PHONE = cleanEnv(process.env.OWNER_PHONE) || '+2290159669946';
 
 const OTP_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const OTP_MAX_ATTEMPTS = 5;
@@ -164,7 +176,7 @@ function isStrongPassword(password: string): boolean {
 }
 
 function getEnvPassword(): string {
-  const raw = (process.env.OWNER_PASSWORD || '').trim();
+  const raw = cleanEnv(process.env.OWNER_PASSWORD);
   if (!raw || raw === 'CHANGE_ME_STRONG_OWNER_PASSWORD') return '';
   return raw;
 }
@@ -188,12 +200,14 @@ function verifyOwnerPassword(password: string): boolean {
 }
 
 function getSmtpConfig() {
-  const host = (process.env.SMTP_HOST || '').trim();
-  const port = Number(process.env.SMTP_PORT) || 465;
-  const user = (process.env.SMTP_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || '').trim();
-  const from = (process.env.SMTP_FROM || user).trim();
-  const secureRaw = (process.env.SMTP_SECURE || '').trim().toLowerCase();
+  const host = cleanEnv(process.env.SMTP_HOST);
+  const port = Number(cleanEnv(process.env.SMTP_PORT)) || 465;
+  const user = cleanEnv(process.env.SMTP_USER);
+  const rawPass = cleanEnv(process.env.SMTP_PASS);
+  // Google displays 16-character App Passwords grouped by spaces; strip spaces for Gmail SMTP.
+  const pass = host.toLowerCase().includes('gmail.com') ? rawPass.replace(/\s+/g, '') : rawPass;
+  const from = cleanEnv(process.env.SMTP_FROM) || user;
+  const secureRaw = cleanEnv(process.env.SMTP_SECURE).toLowerCase();
   const secure = secureRaw ? secureRaw === 'true' : port === 465;
 
   const isPlaceholder =
@@ -581,12 +595,33 @@ export function registerOwnerAuthRoutes(app: import('express').Express, hmacSecr
 
     try {
       await sendOwnerOtpEmail(OWNER_EMAIL, code, Math.round(OTP_TTL_MS / 60_000));
-    } catch {
+    } catch (smtpErr: unknown) {
       otpChallenges.delete(challengeId);
-      pushAudit('otp_send_failed', false, req, "Échec de l'envoi SMTP du code de vérification.");
+      const errCode =
+        typeof smtpErr === 'object' && smtpErr !== null && 'code' in smtpErr
+          ? String((smtpErr as { code: string }).code)
+          : 'UNKNOWN';
+      const respCode =
+        typeof smtpErr === 'object' && smtpErr !== null && 'responseCode' in smtpErr
+          ? String((smtpErr as { responseCode: number }).responseCode)
+          : '';
+      console.error(`[OWNER_AUTH] OTP SMTP send failed: code=${errCode} responseCode=${respCode}`);
+      pushAudit(
+        'otp_send_failed',
+        false,
+        req,
+        `Échec SMTP (${errCode}${respCode ? `/${respCode}` : ''}) lors de l'envoi du code OTP.`
+      );
+      const hint =
+        errCode === 'EAUTH' || respCode === '535'
+          ? 'Authentification SMTP refusée. Utilisez un mot de passe d’application (App Password) pour SMTP_PASS.'
+          : errCode === 'ETIMEDOUT' || errCode === 'ECONNECTION' || errCode === 'ESOCKET'
+          ? 'Connexion au serveur SMTP impossible. Vérifiez SMTP_HOST, SMTP_PORT et SMTP_SECURE.'
+          : "Impossible d'envoyer le code de vérification par e-mail. Vérifiez vos variables SMTP.";
       res.status(502).json({
         error: 'OTP_SEND_FAILED',
-        message: "Impossible d'envoyer le code de vérification par e-mail. Vérifiez votre configuration SMTP.",
+        smtpCode: errCode,
+        message: hint,
       });
       return;
     }

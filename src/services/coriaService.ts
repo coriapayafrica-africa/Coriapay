@@ -101,6 +101,44 @@ export function serializePaymentForCoria(p: PaymentDeclaration) {
   };
 }
 
+async function coriaFetch<T>(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 35_000
+): Promise<{ ok: boolean; status: number; data: Partial<T> & { message?: string; error?: string } }> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    const rawText = await res.text();
+    let data: Partial<T> & { message?: string; error?: string } = {};
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText) as Partial<T> & { message?: string; error?: string };
+      } catch {
+        // Non-JSON response (e.g. HTML 502/504 from reverse proxy)
+        data = {
+          error: `HTTP_${res.status}`,
+          message:
+            res.status === 504
+              ? "Délai d’attente dépassé côté serveur. Veuillez réessayer."
+              : res.status === 502 || res.status === 503
+              ? "Le service serveur n’a pas répondu correctement (HTTP " + res.status + "). Réessayez."
+              : `Réponse inattendue du serveur (HTTP ${res.status}).`,
+        } as Partial<T> & { message?: string; error?: string };
+      }
+    }
+    return { ok: res.ok, status: res.status, data };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error(`Délai d’attente dépassé (${Math.round(timeoutMs / 1000)} s). Votre message est conservé — réessayez.`);
+    }
+    throw new Error("Impossible de joindre le serveur CORIAPAY. Vérifiez votre connexion et réessayez.");
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export interface CoriaClientApiResponse {
   text: string;
   confidenceLabel?: CoriaConfidenceLabel;
@@ -131,7 +169,7 @@ export async function sendCoriaClientMessage(params: {
   myTransactions: TransferTransaction[];
   myTickets: SupportTicket[];
 }): Promise<CoriaClientApiResponse> {
-  const res = await fetch('/api/coria/client', {
+  const { ok, data } = await coriaFetch<CoriaClientApiResponse>('/api/coria/client', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -192,11 +230,8 @@ export async function sendCoriaClientMessage(params: {
     }),
   });
 
-  const data = (await res.json().catch(() => ({}))) as Partial<CoriaClientApiResponse> & {
-    message?: string;
-  };
-  if (!res.ok) {
-    throw new Error(data.message || 'CORIA est temporairement indisponible.');
+  if (!ok) {
+    throw new Error(data.message || 'Le service intelligent n’a pas pu répondre.');
   }
   return {
     text: data.text || 'Je reste à votre disposition.',
@@ -223,7 +258,7 @@ export async function sendCoriaOwnerMessage(
     recentAuthFailures: number;
   }
 ): Promise<CoriaOwnerApiResponse> {
-  const res = await fetch('/api/coria/owner', {
+  const { ok, status, data } = await coriaFetch<CoriaOwnerApiResponse>('/api/coria/owner', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -283,15 +318,11 @@ export async function sendCoriaOwnerMessage(
     }),
   });
 
-  const data = (await res.json().catch(() => ({}))) as Partial<CoriaOwnerApiResponse> & {
-    message?: string;
-    error?: string;
-  };
-  if (res.status === 401) {
+  if (status === 401) {
     throw new Error('OWNER_UNAUTHORIZED');
   }
-  if (!res.ok) {
-    throw new Error(data.message || 'CORIA Copilote est temporairement indisponible.');
+  if (!ok) {
+    throw new Error(data.message || 'Le service copilote n’a pas pu répondre.');
   }
   return {
     text: data.text || 'Analyse effectuée.',
@@ -310,25 +341,26 @@ export async function analyzeCoriaProof(params: {
   expectedTransaction?: TransferTransaction;
   existingPaymentReferences?: string[];
 }): Promise<CoriaProofAnalysisResult> {
-  const res = await fetch('/api/coria/analyze-proof', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      fileName: params.fileName,
-      mimeType: params.mimeType,
-      base64Data: params.base64Data,
-      language: params.language,
-      expectedTransaction: params.expectedTransaction
-        ? serializeTxForCoria(params.expectedTransaction)
-        : undefined,
-      existingPaymentReferences: params.existingPaymentReferences || [],
-    }),
-  });
+  const { ok, data } = await coriaFetch<CoriaProofAnalysisResult>(
+    '/api/coria/analyze-proof',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: params.fileName,
+        mimeType: params.mimeType,
+        base64Data: params.base64Data,
+        language: params.language,
+        expectedTransaction: params.expectedTransaction
+          ? serializeTxForCoria(params.expectedTransaction)
+          : undefined,
+        existingPaymentReferences: params.existingPaymentReferences || [],
+      }),
+    },
+    40_000
+  );
 
-  const data = (await res.json().catch(() => ({}))) as Partial<CoriaProofAnalysisResult> & {
-    message?: string;
-  };
-  if (!res.ok) {
+  if (!ok) {
     throw new Error(data.message || "Impossible d'analyser ce justificatif pour le moment.");
   }
   return data as CoriaProofAnalysisResult;

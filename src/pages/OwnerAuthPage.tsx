@@ -118,6 +118,12 @@ export function OwnerAuthPage() {
         if (data.error === 'SETUP_REQUIRED') {
           setStep('claim');
         }
+        if (data.error === 'INVALID_CREDENTIALS') {
+          setError(
+            "Identifiants invalides. Vérifiez l’adresse e-mail autorisée et le mot de passe propriétaire (OWNER_PASSWORD défini dans Settings → Secrets, distinct du mot de passe Firebase)."
+          );
+          return;
+        }
         setError(data.message || 'Identifiants invalides.');
         return;
       }
